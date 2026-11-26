@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>Stagnar Chess — минималистичные шахматы</title>
     <link rel="stylesheet" href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
     <script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
@@ -22,14 +22,26 @@
             transition-timing-function: var(--ease-smooth);
         }
 
+        html, body {
+            overscroll-behavior: none;
+            -webkit-overflow-scrolling: touch;
+        }
+
         body {
             background: #0b0810;
             font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
             min-height: 100vh;
+            min-height: 100dvh;
             display: flex;
             justify-content: center;
             align-items: center;
             padding: 16px;
+            -webkit-user-select: none;
+            -moz-user-select: none;
+            -ms-user-select: none;
+            user-select: none;
+            -webkit-touch-callout: none;
+            -webkit-tap-highlight-color: transparent;
         }
 
         .app {
@@ -134,7 +146,23 @@
             width: 400px; max-width: 100%; border-radius: 12px;
             overflow: hidden; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.7);
             position: relative;
+            touch-action: none;              /* ← главное: отключает скролл/зум на доске */
+            -webkit-user-select: none;
+            user-select: none;
         }
+        /* Отключаем скролл и зум на самих клетках и фигурах */
+        #board .square-55d63,
+        #analysisBoard .square-55d63,
+        #trainingBoard .square-55d63,
+        #board .piece-417db,
+        #analysisBoard .piece-417db,
+        #trainingBoard .piece-417db,
+        .unicode-piece-overlay {
+            touch-action: none;
+            -webkit-user-drag: none;
+            user-drag: none;
+        }
+
         #board.board-locked { cursor: not-allowed; }
         #board.board-locked .square-55d63 { cursor: not-allowed !important; }
         #board.board-locked .piece-417db { cursor: not-allowed !important; }
@@ -907,6 +935,25 @@
             const TRANSPARENT = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
             function pieceTheme() { return TRANSPARENT; }
 
+            // ===== Запрет скролла/зума при касании доски =====
+            function preventTouchScrollOnBoard(boardEl) {
+                if (!boardEl) return;
+                // touchstart не отменяем — иначе перестанут работать клики,
+                // но touchmove — отменяем, чтобы страница не скроллилась при перетаскивании
+                boardEl.addEventListener('touchmove', function(e) {
+                    // Отменяем скролл, только если палец на доске (а не, скажем, на скроллбаре)
+                    e.preventDefault();
+                }, { passive: false });
+                // Двойной тап не должен зумить
+                boardEl.addEventListener('dblclick', function(e) {
+                    e.preventDefault();
+                }, { passive: false });
+                // Контекстное меню по долгому тапу
+                boardEl.addEventListener('contextmenu', function(e) {
+                    e.preventDefault();
+                });
+            }
+
             // ===== Утилиты =====
             function renderPiecesOnBoard(boardId, gameObj, animatedSquare) {
                 const boardEl = document.querySelector('#' + boardId);
@@ -915,7 +962,7 @@
                 const squares = boardEl.querySelectorAll('.square-55d63');
                 squares.forEach(sq => {
                     let squareName = '';
-                    sq.classList.forEach(cls => { if (cls.startsWith('square-')) squareName = cls.replace('square-', ''); });
+                    sq.classList.forEach(cls => { if (cls.startsWith('square-') && cls !== 'square-55d63') squareName = cls.replace('square-', ''); });
                     if (!squareName) return;
                     const piece = gameObj.get(squareName);
                     if (!piece) return;
@@ -1437,18 +1484,38 @@
                     });
                     if (!squareName) return;
 
-                    sq.addEventListener('mousedown', function() {
-                        if (!options.isActive()) return;
-                        const piece = options.getGame().get(squareName);
-                        if (piece && piece.color === options.getPlayerColor()) {
-                            showMoveHints(boardId, options.getGame(), squareName, options.getPlayerColor());
-                        }
-                    });
-
-                    sq.addEventListener('click', function() {
+                    // Используем только click (и touchstart с preventDefault, чтобы не было задержки 300мс на тач)
+                    // mousedown больше не нужен — showMoveHints вызываем из click
+                    const handleTap = function(e) {
                         if (!options.isActive()) return;
                         options.onSquareClick(squareName);
+                    };
+
+                    sq.addEventListener('click', function(e) {
+                        e.preventDefault();
+                        handleTap(e);
                     });
+
+                    // На тач-устройствах click иногда приходит с задержкой 300мс,
+                    // поэтому дополнительно ловим touchend
+                    let touched = false;
+                    sq.addEventListener('touchstart', function(e) {
+                        touched = true;
+                    }, { passive: true });
+                    sq.addEventListener('touchend', function(e) {
+                        if (!touched) return;
+                        touched = false;
+                        // Не даём сгенерироваться click, чтобы не было двойного срабатывания
+                        e.preventDefault();
+                        handleTap(e);
+                    }, { passive: false });
+
+                    // Блокируем drag на фигурах, если нужно (для board с drag&drop)
+                    if (options.blockDragOnTouch) {
+                        sq.addEventListener('touchstart', function(e) {
+                            e.stopPropagation();
+                        }, { passive: false });
+                    }
                 });
             }
 
@@ -1631,6 +1698,7 @@
                         orientation: 'white',
                         pieceTheme: pieceTheme, moveSpeed: 0
                     });
+                    preventTouchScrollOnBoard(el);
                     setTimeout(() => {
                         const g = new Chess();
                         renderPiecesOnBoard('analysisBoard', g);
@@ -1650,6 +1718,7 @@
                         onDrop: onTrainingDrop
                     });
                     trainingGame = new Chess();
+                    preventTouchScrollOnBoard(el);
                     setTimeout(() => {
                         renderPiecesOnBoard('trainingBoard', trainingGame);
                         attachSquareHandlers('trainingBoard', {
@@ -1772,6 +1841,7 @@
                         pieceTheme: pieceTheme,
                         moveSpeed: 200, snapbackSpeed: 150, snapSpeed: 150
                     });
+                    preventTouchScrollOnBoard(document.getElementById('board'));
                     board.position(game.fen(), false);
                     setTimeout(() => {
                         renderPiecesOnBoard('board', game);
